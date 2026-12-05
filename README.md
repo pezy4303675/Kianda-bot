@@ -9,6 +9,7 @@
 // O painel está dividido pelos mesmos menus do jogo:
 //   Estado · Loja · Trabalho · Telefone · Tribunal · Ecrã
 // Mover: "Ir para o ATM" e "Voar" (precisa de "Ler cena" uma vez, com a aba visível).
+// "Ir para o ATM" lê o nome da sala (.m-rc-nm): só usa Navegador > "Ir já" se NÃO estiveres na Marginal.
 // Alt+K = pausa/retoma tudo.  Alt+V = abre/esconde o painel.  Consola: pararTudo()  remove tudo.
 // O app "Bot" no ecrã inicial do TELEFONE (primeiro da lista) abre o painel DENTRO do telefone (ou Alt+V).
 // O botão ✕ do painel e o botão Início do telefone voltam ao ecrã inicial do telefone.
@@ -42,7 +43,7 @@
 
   // --- Mover (ATM + Voar) ---
   const ATM = { x: 55, z: 27 };                      // coordenadas do ATM (na Marginal de Luanda)
-  const RAIO_MARGINAL = 60;                          // a menos disto do ATM = já estás na Marginal (não viaja)
+  const RAIO_MARGINAL = 60;                          // a menos disto do ATM = já estás na Marginal (plano B, se não der para ler o nome da sala)
   const MEU_NOME = 'avatar:Pezy Nunes ᴾᴺᴱ';          // o teu avatar (podes trocar no painel, em "Eu")
   const VOO = { vel: 8, max: 60 };                   // velocidade (unidades/s) e altitude máxima por defeito
 
@@ -1468,43 +1469,51 @@
   $('mvLer').addEventListener('click', () => lerCena(false));
   const posMundo = (o) => { const v = o.position.clone(); o.getWorldPosition(v); return v; };
 
+  // Sala atual: o jogo mostra o nome em .m-rc-nm (ex.: "Hospital Municipal da Maianga").
+  const salaAtual = () => norm(document.querySelector('.m-rc-nm')?.textContent || '');
+  const naMarginal = () => salaAtual().includes('marginal');
+
   // Se não estás na Marginal: Navegador > Marginal de Luanda > "Ir já". Devolve true se ficaste lá.
   async function garantirNaMarginal(fresco) {
-    // só confia na posição se a cena foi relida agora (a cena guardada pode ser de outra sala)
-    const antes = fresco ? euAv() : null;
-    const pAntes = antes ? posMundo(antes) : null;
-    if (pAntes) {
-      const d = Math.hypot(pAntes.x - ATM.x, pAntes.z - ATM.z);
-      if (d <= RAIO_MARGINAL) { log(`[mover] Já estás na Marginal (a ${Math.round(d)} do ATM).`); return true; }
-      log(`[mover] A ${Math.round(d)} do ATM: fora da Marginal.`);
-    } else {
-      log('[mover] Não consegui confirmar onde estás: vou pelo Navegador.');
-    }
-
     const btn = document.querySelector('button.m-hb[data-tip="Navegador"]');
     if (!btn) { warn('[mover] Botão "Navegador" não encontrado.'); return false; }
-    const abrimos = !btn.classList.contains('on');           // se já está aberto, não clicar (fecharia)
+
+    const abrimos = !btn.classList.contains('on');       // se já está aberto, não clicar (fecharia)
     if (abrimos) clicar(btn);
+
     try {
+      // espera o Navegador abrir (a lista de salas e o nome da sala atual)
       await esperar(() => document.querySelector('.m-nv-row[data-room="marginal"]'), 4000, 'Marginal de Luanda (Navegador)');
       await sleep(400);
-      const ir = document.querySelector('.m-nv-row[data-room="marginal"] button[data-testid="nav-rapida"]');
-      if (!ir || ir.disabled) { log('[mover] "Ir já" indisponível: assumo que já estás na Marginal.'); return true; }
 
-      log('[mover] Viagem rápida para a Marginal…');
+      const sala = salaAtual();
+      if (sala) {
+        if (naMarginal()) { log('[mover] Já estás na Marginal.'); return true; }
+        log(`[mover] Estás em "${document.querySelector('.m-rc-nm').textContent.trim()}": vou para a Marginal.`);
+      } else if (fresco) {
+        // não consegui ler o nome da sala: uso a posição como plano B
+        const eu = euAv();
+        if (eu) {
+          const p = posMundo(eu);
+          if (Math.hypot(p.x - ATM.x, p.z - ATM.z) <= RAIO_MARGINAL) { log('[mover] Já estás na Marginal.'); return true; }
+        }
+      }
+
+      const ir = document.querySelector('.m-nv-row[data-room="marginal"] button[data-testid="nav-rapida"]');
+      if (!ir || ir.disabled) { warn('[mover] "Ir já" indisponível.'); return false; }
+
       clicar(ir);
-      cena = null;                                            // a cena antiga já não vale
+      cena = null;                                         // a cena antiga já não vale
       await sleep(2000);
-      const fim = Date.now() + 8000;
-      while (Date.now() < fim) {                              // espera a cena nova da Marginal
+
+      // espera a Marginal carregar: o nome da sala muda e a cena nova aparece
+      const fim = Date.now() + 10000;
+      while (Date.now() < fim) {
         if (!alive || pausa) throw new Error('parado');
         await capturarCena();
         preencherEu();
-        const n = euAv();
-        if (n) {
-          const p = posMundo(n);
-          if (n !== antes || !pAntes || Math.hypot(p.x - pAntes.x, p.z - pAntes.z) > 5) break;
-        }
+        if (euAv() && (naMarginal() || !salaAtual())) break;
+        await sleep(300);
       }
       return !!euAv();
     } finally {
